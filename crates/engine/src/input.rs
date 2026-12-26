@@ -211,7 +211,9 @@ fn parse_date(t: &str) -> Option<(f64, &'static str)> {
             .map(|i| i as u32 + 1)
     };
     if let Some(m) = month(parts[1]) {
-        return date::valid(year(parts[2])?, m, num(parts[0])?).map(|n| (n, "d-mmm-yyyy"));
+        // 14/Mar/2024 is how day-first dates typed with slashes are stored.
+        let fmt = if sep == '/' { "dd/mm/yyyy" } else { "d-mmm-yyyy" };
+        return date::valid(year(parts[2])?, m, num(parts[0])?).map(|n| (n, fmt));
     }
     if let Some(m) = month(parts[0]) {
         return date::valid(year(parts[2])?, m, num(parts[1].trim_end_matches(','))?).map(|n| (n, "d-mmm-yyyy"));

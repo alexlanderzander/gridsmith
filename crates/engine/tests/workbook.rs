@@ -254,3 +254,70 @@ fn stats_and_find() {
     assert_eq!(t.0.find(1, "ABC", 10), vec![(1, 0)]);
     assert_eq!(t.0.find(1, "a1", 10), vec![(0, 1)]);
 }
+
+#[test]
+fn ctrl_arrow_and_region() {
+    let t = T::with(&[("B2", "1"), ("B3", "2"), ("B4", "3"), ("B8", "4"), ("C3", "x")]);
+    let b = &t.0;
+    assert_eq!(b.edge(1, 1, 1, 1, 0), (3, 1));
+    assert_eq!(b.edge(1, 3, 1, 1, 0), (7, 1));
+    assert_eq!(b.edge(1, 7, 1, 1, 0), (1_048_575, 1));
+    assert_eq!(b.edge(1, 7, 1, -1, 0), (3, 1));
+    assert_eq!(b.edge(1, 0, 0, 0, 1), (0, 16383));
+    assert_eq!(b.edge(1, 0, 0, -1, 0), (0, 0));
+    assert_eq!(b.region(1, 2, 1), rng("B2:C4"));
+    assert_eq!(b.region(1, 20, 20), Range::cell(20, 20));
+}
+
+#[test]
+fn batches_are_all_or_nothing_and_undo_together() {
+    let mut t = T::with(&[("A1", "1"), ("B1", "=A1")]);
+    let set = |r, v: &str| Op::SetCells { sheet: 1, cells: vec![(r, 0, v.into())] };
+    assert!(t.0.apply(&Op::Batch { ops: vec![set(0, "5"), set(1, "=1+")] }).is_err());
+    assert_eq!((t.get("A1"), t.get("B1")), ("1".into(), "1".into()));
+    t.set("A1", "2");
+    assert_eq!(t.get("B1"), "2");
+    t.op(Op::Batch { ops: vec![set(0, "7"), set(1, "8")] });
+    t.op(Op::SetColWidth { sheet: 1, from: 0, to: 0, width: 90.0 });
+    t.0.join_last();
+    t.0.undo();
+    assert_eq!((t.get("A1"), t.get("A2"), t.get("B1")), ("2".into(), "".into(), "2".into()));
+    assert!(t.0.state.sheets[0].col_widths.is_empty());
+}
+
+#[test]
+fn replacing_text() {
+    let t = T::with(&[("A1", "Foo food"), ("A2", "=SUM(B1:B2)"), ("A3", "x")]);
+    assert_eq!(t.0.replacements(1, "FOO", "ba", None), vec![(0, 0, "ba bad".into())]);
+    assert_eq!(t.0.replacements(1, "b1", "C1", Some((1, 0))), vec![(1, 0, "=SUM(C1:B2)".into())]);
+}
+
+#[test]
+fn german_regional_settings() {
+    use gridsmith_engine::{region, Region};
+    region::set(Region { decimal: ',', group: '.', day_first: true });
+    let mut t = T::with(&[]);
+    let mut typed = |cells: &[(u32, u32, &str)]| {
+        let op = Op::SetCells { sheet: 1, cells: cells.iter().map(|(r, c, s)| (*r, *c, s.to_string())).collect() };
+        let op = t.0.neutral_op(op);
+        t.0.apply(&op).unwrap();
+    };
+    typed(&[(0, 0, "1.234,5"), (0, 1, "=ROUND(A1*1,1;1)"), (0, 2, "=\"Summe: \"&A1"), (0, 3, "=TEXT(A1;\"#.##0,00\")")]);
+    typed(&[(1, 0, "14/03/2024"), (1, 1, "1.5"), (1, 2, "2,5"), (1, 3, "=COUNTIF(A1:C2;\">2,4\")"), (1, 4, "=\"1,5\"+1")]);
+    let shown: Vec<String> = ["A1", "B1", "C1", "D1", "A2", "B2", "C2", "D2", "E2"].iter().map(|c| t.get(c)).collect();
+    assert_eq!(shown, ["1.234,50", "1.358,00", "Summe: 1234,5", "1.234,50", "14/03/2024", "1.5", "2,5", "4", "2,5"]);
+    assert_eq!(t.0.local_input(1, 0, 1), "=ROUND(A1*1,1;1)");
+    assert_eq!(t.0.input(1, 0, 1), "=ROUND(A1*1.1,1)");
+    assert_eq!(t.0.local_input(1, 1, 1), "1.5");
+}
+
+#[test]
+fn filling_names_and_numbered_text_from_several_cells() {
+    let mut t = T::with(&[("A1", "Jan"), ("A2", "Feb"), ("B1", "Week 1"), ("B2", "Week 3"), ("C1", "Friday"), ("C2", "Thursday"), ("D1", "Jan"), ("D2", "x")]);
+    t.op(Op::Fill { sheet: 1, from: Range::new(0, 0, 1, 3), to: Range::new(0, 0, 4, 3) });
+    let col = |c: &str| (3..=5).map(|r| t.get(&format!("{c}{r}"))).collect::<Vec<_>>();
+    assert_eq!(col("A"), ["Mar", "Apr", "May"]);
+    assert_eq!(col("B"), ["Week 5", "Week 7", "Week 9"]);
+    assert_eq!(col("C"), ["Wednesday", "Tuesday", "Monday"]);
+    assert_eq!(col("D"), ["Jan", "x", "Jan"]);
+}

@@ -99,7 +99,7 @@ impl Criteria {
         if rest.is_empty() && explicit {
             return Criteria { op, test: Test::Blank };
         }
-        if let Some((n, _)) = crate::input::parse_numeric(rest) {
+        if let Some(n) = crate::region::parse(rest) {
             return Criteria { op, test: Test::Num(n) };
         }
         if rest.eq_ignore_ascii_case("true") || rest.eq_ignore_ascii_case("false") {
@@ -115,7 +115,7 @@ impl Criteria {
         let equal = match (&self.test, v) {
             (Test::Num(n), Value::Number(x)) => cmp_num(*x, *n) == Ordering::Equal,
             (Test::Num(n), Value::Text(s)) => {
-                crate::input::parse_numeric(s).is_some_and(|(x, _)| cmp_num(x, *n) == Ordering::Equal)
+                crate::region::parse(s).is_some_and(|x| cmp_num(x, *n) == Ordering::Equal)
             }
             (Test::Bool(b), Value::Bool(x)) => b == x,
             (Test::Error(e), Value::Error(x)) => e == x,

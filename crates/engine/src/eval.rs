@@ -1065,3 +1065,8 @@ pub fn precedents(e: &Expr, st: &State, home: usize, out: &mut Vec<(usize, Range
     }
     go(e, st, home, 0, out);
 }
+
+/// Functions that work on one cell at a time, repeating for each cell when given a range.
+pub fn is_cellwise(name: &str) -> bool {
+    crate::scalar::SCALAR_FUNCTIONS.contains(&name)
+}

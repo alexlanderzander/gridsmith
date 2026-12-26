@@ -4,3 +4,8 @@ target/
 *.gridsmith
 *.gridsmith-wal
 *.gridsmith-shm
+*.gridsmith-journal
+# Settings for one computer, such as where build output goes
+.cargo/
+# Generated when building
+src-tauri/gen/

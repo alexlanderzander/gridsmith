@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <title>Gridsmith</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <header id="top">
+      <div id="quick"></div>
+      <div id="title"><b id="doc-name"></b><span id="doc-state"></span></div>
+      <div id="top-right"></div>
+    </header>
+    <nav id="tabs" role="tablist" aria-label="Ribbon"></nav>
+    <div id="ribbon" role="toolbar" aria-label="Commands"></div>
+    <div id="notice" hidden></div>
+    <div id="bar">
+      <input id="name-box" aria-label="Cell name" spellcheck="false" autocomplete="off" />
+      <button id="bar-cancel" title="Cancel (Esc)" aria-label="Cancel" disabled></button>
+      <button id="bar-ok" title="Enter" aria-label="Enter" disabled></button>
+      <button id="bar-fx" title="Insert function" aria-label="Insert function"></button>
+      <textarea id="fx" rows="1" aria-label="Formula bar" spellcheck="false" autocomplete="off"></textarea>
+      <button id="bar-more" title="Expand formula bar" aria-label="Expand formula bar"></button>
+    </div>
+    <main>
+      <div id="grid">
+        <canvas id="canvas" aria-hidden="true"></canvas>
+        <div id="scroller" tabindex="-1"><div id="spacer"></div></div>
+        <textarea id="cell" aria-label="Cell" aria-describedby="spoken" spellcheck="false" autocomplete="off" rows="1"></textarea>
+        <div id="find" role="search" hidden></div>
+      </div>
+      <aside id="history" aria-label="History" hidden></aside>
+    </main>
+    <footer>
+      <div id="sheet-bar">
+        <div id="sheets" role="tablist" aria-label="Sheets"></div>
+        <button id="add-sheet" title="New sheet (Shift+F11)" aria-label="New sheet"></button>
+      </div>
+      <div id="status">
+        <span id="mode"></span>
+        <span id="stats"></span>
+        <div id="zoom">
+          <button id="zoom-out" title="Zoom out" aria-label="Zoom out"></button>
+          <input id="zoom-range" type="range" min="25" max="200" step="5" value="100" aria-label="Zoom" />
+          <button id="zoom-in" title="Zoom in" aria-label="Zoom in"></button>
+          <button id="zoom-text" title="Back to 100%"></button>
+        </div>
+      </div>
+    </footer>
+    <div id="fn-list" class="pop" hidden></div>
+    <div id="fn-hint" class="pop" hidden></div>
+    <div id="file-page" hidden></div>
+    <div id="toast" role="status" hidden></div>
+    <div id="spoken" class="sr" aria-live="polite"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

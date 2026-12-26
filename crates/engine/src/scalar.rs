@@ -300,9 +300,9 @@ pub fn scalar_fn(name: &str, v: &[Value]) -> Res<Value> {
         "CODE" | "UNICODE" => num(t(v, 0)?.chars().next().ok_or(ErrorKind::Value)? as u32 as f64),
         "VALUE" => num(n(v, 0)?),
         "TEXT" => {
-            let fmt = t(v, 1)?;
+            let fmt = crate::region::neutral_format(&t(v, 1)?);
             let x = match first {
-                Some(Value::Text(s)) => crate::input::parse_numeric(s).map(|x| Value::Number(x.0)),
+                Some(Value::Text(s)) => crate::region::parse(s).map(Value::Number),
                 Some(Value::Empty) => Some(Value::Number(0.0)),
                 _ => None,
             };

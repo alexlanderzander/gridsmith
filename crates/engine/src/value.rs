@@ -72,7 +72,7 @@ impl Value {
             Value::Empty => Ok(0.0),
             Value::Number(n) => Ok(*n),
             Value::Bool(b) => Ok(*b as u8 as f64),
-            Value::Text(s) => crate::input::parse_numeric(s).map(|(n, _)| n).ok_or(ErrorKind::Value),
+            Value::Text(s) => crate::region::parse(s).ok_or(ErrorKind::Value),
             Value::Error(e) => Err(*e),
         }
     }
@@ -90,7 +90,7 @@ impl Value {
     pub fn as_text(&self) -> Result<String, ErrorKind> {
         match self {
             Value::Empty => Ok(String::new()),
-            Value::Number(n) => Ok(number_to_text(*n)),
+            Value::Number(n) => Ok(crate::region::number_text(*n)),
             Value::Bool(b) => Ok(if *b { "TRUE" } else { "FALSE" }.into()),
             Value::Text(s) => Ok(s.clone()),
             Value::Error(e) => Err(*e),

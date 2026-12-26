@@ -14,7 +14,12 @@ fn plain(text: impl Into<String>) -> Display {
     Display { text: text.into(), color: None }
 }
 
+/// How a number without a format is shown, with regional separators.
 pub fn general(n: f64) -> String {
+    crate::region::number(&neutral_general(n))
+}
+
+fn neutral_general(n: f64) -> String {
     if n.fract() == 0.0 && n.abs() < 1e11 {
         return format!("{}", if n == 0.0 { 0.0 } else { n });
     }
@@ -272,7 +277,7 @@ fn number(n: f64, fmt: &str) -> Display {
             None => "#".repeat(8), // Excel also fills the cell with # for invalid dates
         }
     } else if has(|p| matches!(p, Part::Digit(_))) {
-        number_text(n, &sec.parts)
+        fraction_text(n, &sec.parts).unwrap_or_else(|| number_text(n, &sec.parts))
     } else {
         let sign = if n < 0.0 { "-" } else { "" };
         let body: String = sec
@@ -288,6 +293,49 @@ fn number(n: f64, fmt: &str) -> Display {
         format!("{sign}{body}")
     };
     Display { text, color: sec.color }
+}
+
+/// Formats such as `# ?/?` (closest simple fraction) and `# ?/8` (eighths).
+fn fraction_text(n: f64, parts: &[Part]) -> Option<String> {
+    let slash = parts.iter().position(|p| matches!(p, Part::Lit(l) if l.starts_with('/')))?;
+    let digit = |p: Option<&Part>| matches!(p, Some(Part::Digit(_)));
+    if slash == 0 || !digit(parts.get(slash - 1)) {
+        return None;
+    }
+    let Part::Lit(l) = &parts[slash] else { return None };
+    let fixed: String = l[1..].chars().take_while(|c| c.is_ascii_digit()).collect();
+    let after = parts[slash + 1..].iter().take_while(|p| digit(Some(p))).count();
+    let top = parts[..slash].iter().rev().take_while(|p| digit(Some(p))).count();
+    let has_whole = parts[..slash - top].iter().any(|p| digit(Some(p)));
+    let v = n.abs();
+    let whole = if has_whole { v.floor() } else { 0.0 };
+    let rest = v - whole;
+    let (mut a, b) = if let Some(d) = fixed.parse::<f64>().ok().filter(|d| *d > 0.0) {
+        ((rest * d).round(), d)
+    } else if after > 0 {
+        let max = 10f64.powi(after.min(4) as i32) - 1.0;
+        let mut best = (rest.round(), 1.0);
+        for d in 1..=max as u32 {
+            let d = d as f64;
+            let a = (rest * d).round();
+            if (a / d - rest).abs() + 1e-12 < (best.0 / best.1 - rest).abs() {
+                best = (a, d);
+            }
+        }
+        best
+    } else {
+        return None;
+    };
+    let mut whole = whole;
+    if has_whole && a == b {
+        (whole, a) = (whole + 1.0, 0.0);
+    }
+    let sign = if n < 0.0 && whole + a > 0.0 { "-" } else { "" };
+    Some(match (has_whole, a == 0.0) {
+        (true, true) => format!("{sign}{whole}"),
+        (true, false) if whole > 0.0 => format!("{sign}{whole} {a}/{b}"),
+        _ => format!("{sign}{a}/{b}"),
+    })
 }
 
 fn number_text(n: f64, parts: &[Part]) -> String {
@@ -335,10 +383,11 @@ fn number_text(n: f64, parts: &[Part]) -> String {
     let mut int_text = format!("{}{}", "0".repeat(min_int.saturating_sub(int.len())), int);
     if grouped {
         let len = int_text.len();
+        let region = crate::region::get();
         int_text = int_text
             .chars()
             .enumerate()
-            .flat_map(|(i, c)| ((i > 0 && (len - i) % 3 == 0).then_some(',')).into_iter().chain([c]))
+            .flat_map(|(i, c)| ((i > 0 && (len - i) % 3 == 0).then_some(region.group)).into_iter().chain([c]))
             .collect();
     }
     let mut dec = dec.to_string();
@@ -371,7 +420,7 @@ fn number_text(n: f64, parts: &[Part]) -> String {
                         out.push_str(&int_text);
                     }
                     if point < mant_end {
-                        out.push('.');
+                        out.push(crate::region::get().decimal);
                     }
                     out.push_str(&dec);
                     body_done = true;
@@ -463,7 +512,7 @@ fn date_text(n: f64, parts: &[Part]) -> Option<String> {
                 (true, false) => "P",
                 (false, false) => "A",
             }),
-            Part::SubSec(n) => out.push_str(&format!(".{:0w$}", frac, w = (*n).min(3))),
+            Part::SubSec(n) => out.push_str(&format!("{}{:0w$}", crate::region::get().decimal, frac, w = (*n).min(3))),
             _ => {}
         }
     }
@@ -510,6 +559,10 @@ mod tests {
     #[test]
     fn date_formats() {
         assert_eq!(f(45292.0, "yyyy-mm-dd"), "2024-01-01");
+        let fractions = [(1.5, "# ?/?", "1 1/2"), (0.3333, "# ?/?", "1/3"), (-2.99, "# ?/?", "-3"), (0.52, "# ??/??", "13/25"), (1.3, "# ?/8", "1 2/8"), (2.5, "?/?", "5/2"), (4.0, "# ?/?", "4")];
+        for (n, code, want) in fractions {
+            assert_eq!(f(n, code), want, "{n} {code}");
+        }
         assert_eq!(f(45292.5, "d mmm yyyy h:mm AM/PM"), "1 Jan 2024 12:00 PM");
         assert_eq!(f(45292.0, "dddd, mmmm d"), "Monday, January 1");
         assert_eq!(f(0.5, "hh:mm:ss"), "12:00:00");

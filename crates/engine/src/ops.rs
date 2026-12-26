@@ -51,6 +51,8 @@ pub enum Op {
     RenameSheet { sheet: u32, name: String },
     DeleteSheet { sheet: u32 },
     MoveSheet { sheet: u32, index: usize },
+    /// Several operations that succeed, fail and undo together.
+    Batch { ops: Vec<Op> },
 }
 
 type Res<T> = Result<T, String>;
@@ -162,6 +164,9 @@ impl Book {
             }
             Err(e) => {
                 self.state = before;
+                if matches!(op, Op::Batch { .. }) {
+                    self.rebuild();
+                }
                 Err(e)
             }
         }
@@ -340,6 +345,14 @@ impl Book {
                     _ => Rewrite::Keep,
                 });
                 self.rebuild();
+            }
+            Op::Batch { ops } => {
+                for op in ops {
+                    if matches!(op, Op::Batch { .. }) {
+                        return Err("Batches can't contain other batches.".into());
+                    }
+                    self.run(op)?;
+                }
             }
             Op::MoveSheet { sheet, index } => {
                 let i = self.idx(*sheet)?;
@@ -702,7 +715,7 @@ impl Book {
                     x
                 })
                 .collect();
-            let series = Series::detect(&cells, |c| crate::format::is_date_format(&self.styles.get(c.style).num_fmt));
+            let series = Series::detect(&cells, &|c| crate::format::is_date_format(&self.styles.get(c.style).num_fmt));
             for p in (first..=last).filter(|p| !(start..start + len).contains(p)) {
                 let k = p as i64 - start as i64;
                 let from_k = k.rem_euclid(len as i64);
@@ -770,15 +783,36 @@ fn dest_keys(sheet: u32, r: Range) -> Vec<(u32, u32, u32)> {
 /// A pattern that dragging the fill handle continues.
 enum Series {
     Linear { first: f64, step: f64 },
-    /// Text ending in a number, such as "Week 1": prefix, number, zero-padded width
-    Numbered(String, i64, usize),
-    /// Month and day names: the list, starting position, abbreviated?
-    Names(&'static [&'static str], usize, bool),
+    /// Text ending in a number, such as "Week 1": prefix, number, step, zero-padded width
+    Numbered(String, i64, i64, usize),
+    /// Month and day names: the list, starting position, step, abbreviated?
+    Names(&'static [&'static str], i64, i64, bool),
     None,
 }
 
 impl Series {
-    fn detect(cells: &[Cell], is_date: impl Fn(&Cell) -> bool) -> Series {
+    /// One series covering several cells, if they are evenly spaced.
+    fn stepped(each: &[Series]) -> Option<Series> {
+        match each {
+            [Series::Numbered(p, a, _, w), Series::Numbered(_, b, _, _), ..] => {
+                let fits = |(k, s): (usize, &Series)| matches!(s, Series::Numbered(q, n, _, _) if q == p && *n == a + (b - a) * k as i64);
+                each.iter().enumerate().all(fits).then(|| Series::Numbered(p.clone(), *a, b - a, *w))
+            }
+            [Series::Names(list, a, _, short), Series::Names(_, b, _, _), ..] => {
+                let len = list.len() as i64;
+                let step = (b - a).rem_euclid(len);
+                // Dec, Nov, Oct counts backwards.
+                let step = if step > len / 2 { step - len } else { step };
+                let fits = |(k, s): (usize, &Series)| {
+                    matches!(s, Series::Names(l, n, _, _) if std::ptr::eq(*l, *list) && (a + step * k as i64 - n).rem_euclid(len) == 0)
+                };
+                each.iter().enumerate().all(fits).then_some(Series::Names(list, *a, step, *short))
+            }
+            _ => None,
+        }
+    }
+
+    fn detect(cells: &[Cell], is_date: &dyn Fn(&Cell) -> bool) -> Series {
         let vals: Option<Vec<&Value>> =
             cells.iter().map(|c| if let Content::Value(v) = &c.content { Some(v) } else { None }).collect();
         let Some(vals) = vals else { return Series::None };
@@ -791,11 +825,16 @@ impl Series {
             let even = n.windows(2).all(|w| (w[1] - w[0] - step).abs() <= step.abs().max(1.0) * 1e-9);
             return if even { Series::Linear { first: n[0], step } } else { Series::None };
         }
+        if vals.len() > 1 {
+            // "Jan, Feb" or "Week 1, Week 3": each cell alone is a series, a fixed step apart.
+            let each: Vec<Series> = cells.iter().map(|c| Series::detect(std::slice::from_ref(c), is_date)).collect();
+            return Series::stepped(&each).unwrap_or(Series::None);
+        }
         let [Value::Text(s)] = vals[..] else { return Series::None };
         for list in [&date::MONTHS[..], &date::DAYS[..]] {
             for (i, name) in list.iter().enumerate() {
                 if name.eq_ignore_ascii_case(s) || name[..3].eq_ignore_ascii_case(s) {
-                    return Series::Names(list, i, s.len() == 3);
+                    return Series::Names(list, i as i64, 1, s.len() == 3);
                 }
             }
         }
@@ -804,7 +843,7 @@ impl Series {
             return Series::None;
         }
         let (prefix, n) = s.split_at(s.len() - digits);
-        Series::Numbered(prefix.to_string(), n.parse().unwrap(), if n.starts_with('0') { digits } else { 0 })
+        Series::Numbered(prefix.to_string(), n.parse().unwrap(), 1, if n.starts_with('0') { digits } else { 0 })
     }
 
     /// The value `k` places after the first cell.
@@ -815,9 +854,9 @@ impl Series {
                 let v = first + step * k as f64;
                 Some(crate::value::number_to_text(v).parse().map_or(Value::Error(ErrorKind::Num), Value::num))
             }
-            Series::Numbered(p, n, w) => Some(Value::Text(format!("{p}{:0w$}", (n + k).abs(), w = *w))),
-            Series::Names(list, i, short) => {
-                let name = list[(*i as i64 + k).rem_euclid(list.len() as i64) as usize];
+            Series::Numbered(p, n, step, w) => Some(Value::Text(format!("{p}{:0w$}", (n + step * k).abs(), w = *w))),
+            Series::Names(list, i, step, short) => {
+                let name = list[(i + step * k).rem_euclid(list.len() as i64) as usize];
                 Some(Value::text(if *short { &name[..3] } else { name }))
             }
             Series::None => None,

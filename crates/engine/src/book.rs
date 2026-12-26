@@ -8,6 +8,7 @@ use crate::addr::*;
 use crate::eval::{is_supported, is_volatile, precedents, Ctx};
 use crate::graph::{Graph, Key};
 use crate::input::value_to_input;
+use crate::ops::Op;
 use crate::parser::{parse, Expr};
 use crate::style::Styles;
 use crate::value::{ErrorKind, Value};
@@ -528,6 +529,36 @@ impl Book {
         self.state.sheet(sheet).and_then(|s| s.get(r, c)).map_or(String::new(), |x| x.input(&self.styles))
     }
 
+    /// What the formula bar shows, in the person's own number style.
+    pub fn local_input(&self, sheet: u32, r: u32, c: u32) -> String {
+        self.state.sheet(sheet).and_then(|s| s.get(r, c)).map_or(String::new(), |x| self.local(x))
+    }
+
+    fn local(&self, cell: &Cell) -> String {
+        let s = cell.input(&self.styles);
+        // Cells formatted as Text take everything literally.
+        let literal = matches!(cell.content, Content::Value(Value::Text(_))) && self.styles.get(cell.style).num_fmt == "@";
+        if literal { s } else { crate::region::to_local(&s) }
+    }
+
+    /// Translates typed text in an operation into the neutral form that is stored.
+    pub fn neutral_op(&self, op: Op) -> Op {
+        match op {
+            Op::SetCells { sheet, mut cells } => {
+                if let Some(s) = self.state.sheet(sheet) {
+                    for (r, c, text) in &mut cells {
+                        if text.starts_with('=') || self.styles.get(s.style_at(*r, *c)).num_fmt != "@" {
+                            *text = crate::region::to_neutral(text);
+                        }
+                    }
+                }
+                Op::SetCells { sheet, cells }
+            }
+            Op::Batch { ops } => Op::Batch { ops: ops.into_iter().map(|o| self.neutral_op(o)).collect() },
+            op => op,
+        }
+    }
+
     pub fn text(&self, sheet: u32, r: u32, c: u32) -> String {
         self.view(sheet, Range::cell(r, c)).pop().map_or(String::new(), |v| v.t)
     }
@@ -552,6 +583,110 @@ impl Book {
         st
     }
 
+    /// Where Ctrl+arrow goes: the end of the current block of data, or the start of the next one.
+    pub fn edge(&self, sheet: u32, row: u32, col: u32, dr: i32, dc: i32) -> (u32, u32) {
+        let Some(s) = self.state.sheet(sheet) else { return (row, col) };
+        let down = dr != 0;
+        let (pos, line, step) = if down { (row, col, dr.signum()) } else { (col, row, dc.signum()) };
+        let last = if down { MAX_ROWS } else { MAX_COLS } - 1;
+        let area = if down { Range::new(0, line, last, line) } else { Range::new(line, 0, line, last) };
+        let mut filled: Vec<u32> = s
+            .iter_range(&area)
+            .filter(|(_, _, c)| c.value != Value::Empty)
+            .map(|(r, c, _)| if down { r } else { c })
+            .collect();
+        filled.sort_unstable();
+        let has = |p: u32| filled.binary_search(&p).is_ok();
+        let next = pos as i64 + step as i64;
+        let end = if step > 0 { last } else { 0 };
+        let to = if !(0..=last as i64).contains(&next) {
+            pos
+        } else if has(pos) && has(next as u32) {
+            let mut p = next as u32;
+            while p != end && has((p as i64 + step as i64) as u32) {
+                p = (p as i64 + step as i64) as u32;
+            }
+            p
+        } else if step > 0 {
+            filled.iter().copied().find(|p| *p > pos).unwrap_or(end)
+        } else {
+            filled.iter().rev().copied().find(|p| *p < pos).unwrap_or(end)
+        };
+        if down { (to, col) } else { (row, to) }
+    }
+
+    /// The block of filled cells around a cell, bounded by blank rows and columns.
+    pub fn region(&self, sheet: u32, row: u32, col: u32) -> Range {
+        let mut g = Range::cell(row, col);
+        let Some(s) = self.state.sheet(sheet) else { return g };
+        let any = |r: Range| s.iter_range(&r).any(|(_, _, c)| c.value != Value::Empty);
+        loop {
+            let old = g;
+            let (r0, c0) = (g.r0.saturating_sub(1), g.c0.saturating_sub(1));
+            let (r1, c1) = ((g.r1 + 1).min(MAX_ROWS - 1), (g.c1 + 1).min(MAX_COLS - 1));
+            if r0 < g.r0 && any(Range::new(r0, c0, r0, c1)) {
+                g.r0 = r0;
+            }
+            if r1 > g.r1 && any(Range::new(r1, c0, r1, c1)) {
+                g.r1 = r1;
+            }
+            if c0 < g.c0 && any(Range::new(r0, c0, r1, c0)) {
+                g.c0 = c0;
+            }
+            if c1 > g.c1 && any(Range::new(r0, c1, r1, c1)) {
+                g.c1 = c1;
+            }
+            if g == old {
+                return g;
+            }
+        }
+    }
+
+    /// Drops the undo history, for example after filling a new workbook from a file.
+    pub fn forget_history(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+    }
+
+    /// Makes the last two operations undo as one, for adjustments that follow an edit.
+    pub fn join_last(&mut self) {
+        if self.undo.len() > 1 {
+            self.undo.pop();
+        }
+    }
+
+    /// New contents for cells whose contents include `query`, with it replaced (ignoring case).
+    pub fn replacements(&self, sheet: u32, query: &str, text: &str, only: Option<(u32, u32)>) -> Vec<(u32, u32, String)> {
+        let Some(s) = self.state.sheet(sheet).filter(|_| !query.is_empty()) else { return Vec::new() };
+        let q: Vec<char> = query.to_lowercase().chars().collect();
+        let same = |a: char, b: char| a.to_lowercase().eq(b.to_lowercase());
+        s.iter()
+            .filter(|(r, c, _)| only.is_none_or(|o| o == (*r, *c)))
+            .filter_map(|(r, c, cell)| {
+                let old: Vec<char> = self.local(cell).chars().collect();
+                let (mut new, mut i, mut hit) = (String::new(), 0, false);
+                while i < old.len() {
+                    if old.len() - i >= q.len() && old[i..i + q.len()].iter().zip(&q).all(|(a, b)| same(*a, *b)) {
+                        new.push_str(text);
+                        i += q.len();
+                        hit = true;
+                    } else {
+                        new.push(old[i]);
+                        i += 1;
+                    }
+                }
+                hit.then_some((r, c, new))
+            })
+            .collect()
+    }
+
+    /// Reverses the last operation without offering it for redo.
+    pub fn take_back(&mut self) {
+        if self.undo().is_some() {
+            self.redo.pop();
+        }
+    }
+
     /// Cells whose shown text or formula contains `query`, in reading order.
     pub fn find(&self, sheet: u32, query: &str, limit: usize) -> Vec<(u32, u32)> {
         let q = query.to_lowercase();
@@ -560,7 +695,8 @@ impl Book {
             .iter()
             .filter(|(_, _, c)| {
                 let shown = crate::format::display(&c.value, &self.styles.get(c.style).num_fmt).text;
-                shown.to_lowercase().contains(&q) || c.formula_text().is_some_and(|f| f.to_lowercase().contains(&q))
+                shown.to_lowercase().contains(&q)
+                    || c.formula_text().is_some_and(|_| self.local(c).to_lowercase().contains(&q))
             })
             .map(|(r, c, _)| (r, c))
             .collect();

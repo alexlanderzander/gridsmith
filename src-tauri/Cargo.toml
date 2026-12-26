@@ -1,0 +1,21 @@
+[package]
+name = "gridsmith"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "gridsmith_lib"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+gridsmith-engine = { path = "../crates/engine" }
+gridsmith-store = { path = "../crates/store" }
+gridsmith-xlsx = { path = "../crates/xlsx" }
+serde.workspace = true
+serde_json.workspace = true
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
