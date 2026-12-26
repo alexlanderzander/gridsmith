@@ -1,0 +1,11 @@
+[package]
+name = "gridsmith-xlsx"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+gridsmith-engine = { path = "../engine" }
+quick-xml = "0.43.0"
+rust_xlsxwriter = "0.107.0"
+serde.workspace = true
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
